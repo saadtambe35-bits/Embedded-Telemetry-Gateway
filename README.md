@@ -117,6 +117,15 @@ Open **http://localhost:8080** in your browser to view live telemetry, sparkline
 
 ---
 
+## Documentation
+
+- [01 — Technology Stack & Rationale](docs/01_TECH_STACK.md)
+- [02 — System Architecture & Topic Map](docs/02_ARCHITECTURE.md)
+- [03 — Wire Protocol & Memory Layout](docs/03_PROTOCOL_AND_MEMORY.md)
+- [04 — Implementation, Reliability & ESP32 Port](docs/04_IMPLEMENTATION_AND_RELIABILITY.md)
+
+---
+
 ## Engineering Notes & ESP32 Migration Path
 
 * **Zero Heap Allocation:** `TelemetryRingBuffer` uses a static 16-slot array to avoid heap fragmentation and non-deterministic `malloc`/`free` latency.
