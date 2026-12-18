@@ -95,21 +95,6 @@ HTML_PAGE = """<!DOCTYPE html>
         <button class="btn" onclick="sendCmd({pause:false})">Resume</button>
       </div>
     </div>
-    <div class="card">
-      <div class="label">Fault &amp; Scenario Simulator</div>
-      <div style="margin-top:6px;">
-        <button class="btn" id="auto-btn" onclick="toggleAuto()">Auto Cycle: ON</button>
-        <span id="auto-status" style="font-size:0.8rem;color:var(--muted);margin-left:6px;"></span>
-      </div>
-      <div style="margin-top:6px;">
-        <button class="btn" onclick="runScenario('normal')">Normal</button>
-        <button class="btn" onclick="runScenario('drop_on')">Packet Drop (1/3)</button>
-        <button class="btn" onclick="runScenario('bad_crc')">Bad CRC</button>
-        <button class="btn" onclick="runScenario('bad_bounds')">Bad Temp (999C)</button>
-        <button class="btn" onclick="runScenario('duplicate')">Duplicate Seq</button>
-        <button class="btn" onclick="runScenario('fault_on')">Overheat/LowV Fault</button>
-      </div>
-    </div>
   </div>
 
   <div class="charts">
@@ -245,38 +230,13 @@ async function runScenario(name) {
   });
 }
 
-const AUTO_SEQUENCE = [
-  { key: 'normal',     label: 'Normal (Healthy)' },
-  { key: 'fault_on',   label: 'Overheat / LowV Fault' },
-  { key: 'normal',     label: 'Normal (Recovery)' },
-  { key: 'drop_on',    label: 'Packet Drop (1/3)' },
-  { key: 'bad_crc',    label: 'Bad CRC' },
-  { key: 'duplicate',  label: 'Duplicate Seq' },
-  { key: 'normal',     label: 'Normal (Healthy)' }
-];
-let autoEnabled = true;
+const AUTO_SEQUENCE = ['normal', 'fault_on', 'normal', 'drop_on', 'bad_crc', 'duplicate', 'normal'];
 let autoIdx = 0;
-let autoCountdown = 6;
-
-function toggleAuto() {
-  autoEnabled = !autoEnabled;
-  document.getElementById('auto-btn').textContent = autoEnabled ? 'Auto Cycle: ON' : 'Auto Cycle: OFF';
-  if (!autoEnabled) {
-    document.getElementById('auto-status').textContent = 'manual mode';
-  }
-}
 
 setInterval(() => {
-  if (!autoEnabled) return;
-  const step = AUTO_SEQUENCE[autoIdx];
-  document.getElementById('auto-status').textContent = `active: ${step.label} (next in ${autoCountdown}s)`;
-  autoCountdown -= 1;
-  if (autoCountdown <= 0) {
-    autoIdx = (autoIdx + 1) % AUTO_SEQUENCE.length;
-    autoCountdown = 6;
-    runScenario(AUTO_SEQUENCE[autoIdx].key);
-  }
-}, 1000);
+  autoIdx = (autoIdx + 1) % AUTO_SEQUENCE.length;
+  runScenario(AUTO_SEQUENCE[autoIdx]);
+}, 6000);
 
 setInterval(refresh, 500);
 refresh();
