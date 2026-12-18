@@ -48,8 +48,9 @@ Designed with a clean hardware/transport abstraction so the simulated C sensor n
 ### 1. MQTT Topics
 | Topic | Direction | QoS | Retain | Purpose |
 | :--- | :--- | :---: | :---: | :--- |
-| `devices/node_101/telemetry` | Node → Gateway | 1 | No | Raw JSON sensor telemetry |
+| `devices/node_101/telemetry` | Node → Gateway | 1 | No | Raw JSON sensor telemetry + `crc16` |
 | `devices/node_101/status` | Node → Gateway | 1 | Yes | `"online"` on connect, `"offline"` via LWT / clean exit |
+| `devices/node_101/cmd` | Dashboard → Node | 1 | No | Downlink remote commands (`interval_ms`, `pause`) |
 | `gateway/telemetry/validated` | Gateway → Dashboard | 1 | No | Enriched & validated JSON telemetry |
 | `gateway/health` | Gateway → Dashboard | 1 | Yes | Gateway counters (`valid`, `invalid`, `dropped`, `duplicates`, `devices`) |
 
@@ -62,10 +63,12 @@ Designed with a clean hardware/transport abstraction so the simulated C sensor n
   "temperature_c": 54.12,
   "voltage_v": 12.08,
   "rpm": 2410,
-  "status_flags": 0
+  "status_flags": 0,
+  "crc16": 49825
 }
 ```
 * `status_flags` bitmask: `0x01` = `STATUS_OVER_TEMP` (`> 70.0 °C`), `0x02` = `STATUS_LOW_VOLT` (`< 11.8 V`).
+* `crc16`: **CRC-16-CCITT** (`0x1021`, init `0xFFFF`) computed in C and verified by `gateway/validator.py` to detect payload corruption.
 
 ---
 

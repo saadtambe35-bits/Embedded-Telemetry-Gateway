@@ -36,6 +36,7 @@ int main(int argc, char *argv[]) {
     int mqtt_port = 1883;
     const char *mqtt_topic = "devices/node_101/telemetry";
     const char *status_topic = "devices/node_101/status";
+    const char *cmd_topic = "devices/node_101/cmd";
     uint32_t drop_every = 0;
     bool use_mqtt = true;
 
@@ -69,7 +70,7 @@ int main(int argc, char *argv[]) {
     MqttClient mqtt;
     if (use_mqtt) {
         if (!mqtt_client_init(&mqtt, "sensor_node_101", mqtt_host, mqtt_port,
-                              mqtt_topic, status_topic)) {
+                              mqtt_topic, status_topic, cmd_topic)) {
             fprintf(stderr, "[ERR] Failed to initialize MQTT client\n");
             return 1;
         }
@@ -89,6 +90,21 @@ int main(int argc, char *argv[]) {
     fflush(stdout);
 
     while (g_running && (max_samples == 0 || produced < max_samples)) {
+        if (use_mqtt) {
+            uint32_t new_interval = mqtt_client_take_interval_ms(&mqtt);
+            if (new_interval > 0 && new_interval != sample_interval_ms) {
+                sample_interval_ms = new_interval;
+                printf("[CMD] Sampling interval updated to %ums (%.1f Hz)\n",
+                       (unsigned)sample_interval_ms,
+                       1000.0 / (double)sample_interval_ms);
+                fflush(stdout);
+            }
+            if (mqtt_client_is_paused(&mqtt)) {
+                platform_sleep_ms(100);
+                continue;
+            }
+        }
+
         TelemetryPacket pkt = sensor_sim_sample(&sim, sample_interval_ms);
 
         if (!ring_buffer_push(&tx_buffer, &pkt)) {

@@ -1,4 +1,4 @@
-"""Schema and physical-bounds validator for incoming embedded telemetry."""
+"""Schema, physical-bounds, and CRC-16 validator for incoming embedded telemetry."""
 
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ REQUIRED_FIELDS: dict[str, tuple[type, ...]] = {
     "voltage_v": (int, float),
     "rpm": (int,),
     "status_flags": (int,),
+    "crc16": (int,),
 }
 
 FIELD_BOUNDS: dict[str, tuple[float, float]] = {
@@ -23,7 +24,27 @@ FIELD_BOUNDS: dict[str, tuple[float, float]] = {
     "voltage_v": (0.0, 60.0),
     "rpm": (0, 20000),
     "status_flags": (0, 255),
+    "crc16": (0, 65535),
 }
+
+
+def compute_crc16_ccitt(data: dict[str, Any]) -> int:
+    """Compute CRC-16-CCITT (poly 0x1021, init 0xFFFF) matching C firmware."""
+    canonical = (
+        f"{int(data['device_id'])},{int(data['seq_id'])},{int(data['uptime_ms'])},"
+        f"{float(data['temperature_c']):.2f},{float(data['voltage_v']):.2f},"
+        f"{int(data['rpm'])},{int(data['status_flags'])}"
+    ).encode("ascii")
+
+    crc = 0xFFFF
+    for byte in canonical:
+        crc ^= byte << 8
+        for _ in range(8):
+            if crc & 0x8000:
+                crc = ((crc << 1) ^ 0x1021) & 0xFFFF
+            else:
+                crc = (crc << 1) & 0xFFFF
+    return crc
 
 
 def validate_payload(raw_payload: bytes) -> tuple[bool, dict[str, Any] | None, str | None]:
@@ -56,5 +77,9 @@ def validate_payload(raw_payload: bytes) -> tuple[bool, dict[str, Any] | None, s
         low, high = FIELD_BOUNDS[field]
         if val < low or val > high:
             return False, None, f"out_of_bounds:{field}={val}"
+
+    expected_crc = compute_crc16_ccitt(data)
+    if data["crc16"] != expected_crc:
+        return False, None, f"crc_mismatch:got={data['crc16']},expected={expected_crc}"
 
     return True, data, None

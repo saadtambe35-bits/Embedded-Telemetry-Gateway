@@ -1,6 +1,7 @@
 #include "mqtt_client.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 static void on_connect_cb(struct mosquitto *mosq, void *userdata, int rc) {
@@ -16,6 +17,10 @@ static void on_connect_cb(struct mosquitto *mosq, void *userdata, int rc) {
         if (client->status_topic[0] != '\0') {
             mosquitto_publish(mosq, NULL, client->status_topic,
                               6, "online", 1, true);
+        }
+        if (client->cmd_topic[0] != '\0') {
+            mosquitto_subscribe(mosq, NULL, client->cmd_topic, 1);
+            printf("[MQTT] Subscribed to downlink commands on %s\n", client->cmd_topic);
         }
     } else {
         atomic_store(&client->connected, false);
@@ -41,23 +46,69 @@ static void on_disconnect_cb(struct mosquitto *mosq, void *userdata, int rc) {
     fflush(stdout);
 }
 
+static void on_message_cb(struct mosquitto *mosq,
+                          void *userdata,
+                          const struct mosquitto_message *msg) {
+    (void)mosq;
+    MqttClient *client = (MqttClient *)userdata;
+    if (!client || !msg || !msg->payload || msg->payloadlen <= 0) {
+        return;
+    }
+
+    char buf[128];
+    size_t copy_len = (size_t)msg->payloadlen;
+    if (copy_len >= sizeof(buf)) {
+        copy_len = sizeof(buf) - 1;
+    }
+    memcpy(buf, msg->payload, copy_len);
+    buf[copy_len] = '\0';
+
+    const char *p_interval = strstr(buf, "\"interval_ms\"");
+    if (p_interval) {
+        const char *colon = strchr(p_interval, ':');
+        if (colon) {
+            unsigned long val = strtoul(colon + 1, NULL, 10);
+            if (val >= 50 && val <= 10000) {
+                atomic_store(&client->cmd_interval_ms, (unsigned int)val);
+            }
+        }
+    }
+
+    if (strstr(buf, "\"pause\":true") || strstr(buf, "\"pause\": true")) {
+        atomic_store(&client->cmd_paused, true);
+        printf("[CMD] Node paused by remote command\n");
+        fflush(stdout);
+    } else if (strstr(buf, "\"pause\":false") || strstr(buf, "\"pause\": false")) {
+        atomic_store(&client->cmd_paused, false);
+        printf("[CMD] Node resumed by remote command\n");
+        fflush(stdout);
+    }
+}
+
 bool mqtt_client_init(MqttClient *client,
                       const char *client_id,
                       const char *host,
                       int port,
                       const char *topic,
-                      const char *status_topic) {
+                      const char *status_topic,
+                      const char *cmd_topic) {
     if (!client || !client_id || !host || !topic) {
         return false;
     }
 
     memset(client, 0, sizeof(*client));
     atomic_init(&client->connected, false);
+    atomic_init(&client->cmd_interval_ms, 0u);
+    atomic_init(&client->cmd_paused, false);
+
     snprintf(client->host, sizeof(client->host), "%s", host);
     client->port = port;
     snprintf(client->topic, sizeof(client->topic), "%s", topic);
     if (status_topic) {
         snprintf(client->status_topic, sizeof(client->status_topic), "%s", status_topic);
+    }
+    if (cmd_topic) {
+        snprintf(client->cmd_topic, sizeof(client->cmd_topic), "%s", cmd_topic);
     }
 
     mosquitto_lib_init();
@@ -71,6 +122,7 @@ bool mqtt_client_init(MqttClient *client,
 
     mosquitto_connect_callback_set(client->mosq, on_connect_cb);
     mosquitto_disconnect_callback_set(client->mosq, on_disconnect_cb);
+    mosquitto_message_callback_set(client->mosq, on_message_cb);
     mosquitto_reconnect_delay_set(client->mosq, 1, 10, true);
 
     /* Configure Last Will and Testament (LWT) before connecting */
@@ -108,6 +160,20 @@ bool mqtt_client_is_connected(const MqttClient *client) {
         return false;
     }
     return atomic_load(&client->connected);
+}
+
+uint32_t mqtt_client_take_interval_ms(MqttClient *client) {
+    if (!client) {
+        return 0;
+    }
+    return (uint32_t)atomic_exchange(&client->cmd_interval_ms, 0u);
+}
+
+bool mqtt_client_is_paused(const MqttClient *client) {
+    if (!client) {
+        return false;
+    }
+    return atomic_load(&client->cmd_paused);
 }
 
 bool mqtt_client_publish(MqttClient *client,

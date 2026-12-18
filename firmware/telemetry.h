@@ -26,6 +26,7 @@ typedef struct {
     uint16_t device_id;
     uint16_t rpm;
     uint8_t  status_flags;
+    uint16_t crc16;
 } TelemetryPacket;
 
 /* Fixed-size circular buffer (no heap allocation) */
@@ -56,6 +57,7 @@ bool ring_buffer_pop(TelemetryRingBuffer *rb, TelemetryPacket *out_pkt);
 /* Sensor simulator & serialization API */
 void sensor_sim_init(SensorSimState *state, uint16_t device_id);
 TelemetryPacket sensor_sim_sample(SensorSimState *state, uint32_t dt_ms);
+uint16_t telemetry_compute_crc16(const TelemetryPacket *pkt);
 int telemetry_to_json(const TelemetryPacket *pkt, char *buf, size_t buf_size);
 
 #endif /* TELEMETRY_H */

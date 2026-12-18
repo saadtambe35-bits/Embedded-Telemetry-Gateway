@@ -18,7 +18,7 @@ GW_PID=$!
 sleep 1
 
 ./build/sensor_node --count 5 --interval 150
-printf '{"device_id":101,"seq_id":6,"uptime_ms":999,"temperature_c":999.0,"voltage_v":12.0,"rpm":1000,"status_flags":0}\n' | mosquitto_pub -h 127.0.0.1 -t "devices/node_101/telemetry" -q 1 -l
+printf '{"device_id":101,"seq_id":6,"uptime_ms":999,"temperature_c":999.0,"voltage_v":12.0,"rpm":1000,"status_flags":0,"crc16":0}\n' | mosquitto_pub -h 127.0.0.1 -t "devices/node_101/telemetry" -q 1 -l
 
 wait $GW_PID
 

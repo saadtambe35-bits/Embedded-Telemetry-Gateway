@@ -15,6 +15,7 @@ import paho.mqtt.client as mqtt
 
 VALIDATED_TOPIC = "gateway/telemetry/validated"
 HEALTH_TOPIC = "gateway/health"
+CMD_TOPIC = "devices/node_101/cmd"
 
 HTML_PAGE = """<!DOCTYPE html>
 <html lang="en">
@@ -44,6 +45,8 @@ HTML_PAGE = """<!DOCTYPE html>
   table { width: 100%; border-collapse: collapse; font-size: 0.85rem; }
   th, td { padding: 8px 10px; border-bottom: 1px solid #334155; text-align: left; }
   th { color: var(--muted); font-weight: 600; }
+  .btn { background: #334155; color: var(--text); border: 1px solid #475569; border-radius: 6px; padding: 6px 10px; cursor: pointer; font-size: 0.8rem; margin: 4px 4px 0 0; }
+  .btn:hover { background: #475569; }
 </style>
 </head>
 <body>
@@ -74,6 +77,21 @@ HTML_PAGE = """<!DOCTYPE html>
     <div class="card">
       <div class="label">Fault Flags</div>
       <div class="val" id="flags-val"><span class="badge online">OK</span></div>
+    </div>
+    <div class="card">
+      <div class="label">Transfer Rate &amp; Bandwidth</div>
+      <div class="val" id="rate-val" style="font-size:1.3rem;">-- Hz | -- B/s</div>
+    </div>
+    <div class="card">
+      <div class="label">Remote Node Control (MQTT)</div>
+      <div style="margin-top:6px;">
+        <button class="btn" onclick="sendCmd({interval_ms:1000})">1 Hz</button>
+        <button class="btn" onclick="sendCmd({interval_ms:500})">2 Hz</button>
+        <button class="btn" onclick="sendCmd({interval_ms:200})">5 Hz</button>
+        <button class="btn" onclick="sendCmd({interval_ms:100})">10 Hz</button>
+        <button class="btn" onclick="sendCmd({pause:true})">Pause</button>
+        <button class="btn" onclick="sendCmd({pause:false})">Resume</button>
+      </div>
     </div>
   </div>
 
@@ -152,6 +170,18 @@ async function refresh() {
       drawSparkline('chart-volt', samples.map(s => s.voltage_v), '#38bdf8', 0.2);
       drawSparkline('chart-rpm', samples.map(s => s.rpm), '#22c55e', 50);
 
+      if (samples.length >= 2) {
+        const recent = samples.slice(-10);
+        const t0 = Date.parse(recent[0].received_at);
+        const t1 = Date.parse(recent[recent.length - 1].received_at);
+        const dtSec = (t1 - t0) / 1000;
+        if (dtSec > 0) {
+          const hz = (recent.length - 1) / dtSec;
+          const bps = hz * 130; // ~130B JSON telemetry frame
+          document.getElementById('rate-val').textContent = `${hz.toFixed(1)} Hz | ${bps.toFixed(0)} B/s`;
+        }
+      }
+
       const rows = samples.slice(-8).reverse().map(s => `
         <tr>
           <td>${s.seq_id}</td>
@@ -167,6 +197,13 @@ async function refresh() {
   } catch (e) {
     console.error(e);
   }
+}
+async function sendCmd(cmd) {
+  await fetch('/api/cmd', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify(cmd)
+  });
 }
 setInterval(refresh, 500);
 refresh();
@@ -204,7 +241,7 @@ class DashboardState:
             }
 
 
-def make_handler(state: DashboardState) -> type[BaseHTTPRequestHandler]:
+def make_handler(state: DashboardState, mqtt_client: mqtt.Client) -> type[BaseHTTPRequestHandler]:
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self) -> None:  # noqa: N802
             if self.path == "/api/state":
@@ -221,6 +258,20 @@ def make_handler(state: DashboardState) -> type[BaseHTTPRequestHandler]:
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
+            else:
+                self.send_error(404)
+
+        def do_POST(self) -> None:  # noqa: N802
+            if self.path == "/api/cmd":
+                length = int(self.headers.get("Content-Length", "0"))
+                raw = self.rfile.read(length) if length > 0 else b"{}"
+                mqtt_client.publish(CMD_TOPIC, raw, qos=1)
+                resp = b'{"status":"sent"}'
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(resp)))
+                self.end_headers()
+                self.wfile.write(resp)
             else:
                 self.send_error(404)
 
@@ -264,7 +315,7 @@ def main() -> None:
     mqtt_client.connect(args.mqtt_host, args.mqtt_port, keepalive=60)
     mqtt_client.loop_start()
 
-    server = ThreadingHTTPServer((args.http_host, args.http_port), make_handler(state))
+    server = ThreadingHTTPServer((args.http_host, args.http_port), make_handler(state, mqtt_client))
     print(f"[DASH] Serving live dashboard at http://127.0.0.1:{args.http_port}", flush=True)
 
     def _shutdown(signum: int, frame: Any) -> None:

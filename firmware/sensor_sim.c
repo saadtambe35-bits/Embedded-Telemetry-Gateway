@@ -2,6 +2,7 @@
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 /* Returns a pseudo-random float in [-1.0, +1.0] */
 static float unit_noise(void) {
@@ -61,8 +62,46 @@ TelemetryPacket sensor_sim_sample(SensorSimState *state, uint32_t dt_ms) {
     pkt.device_id = state->device_id;
     pkt.rpm = (uint16_t)state->rpm;
     pkt.status_flags = flags;
+    pkt.crc16 = telemetry_compute_crc16(&pkt);
 
     return pkt;
+}
+
+uint16_t telemetry_compute_crc16(const TelemetryPacket *pkt) {
+    if (!pkt) {
+        return 0;
+    }
+
+    char canonical[128];
+    int n = snprintf(
+        canonical,
+        sizeof(canonical),
+        "%u,%u,%u,%.2f,%.2f,%u,%u",
+        (unsigned)pkt->device_id,
+        (unsigned)pkt->seq_id,
+        (unsigned)pkt->uptime_ms,
+        pkt->temperature_c,
+        pkt->voltage_v,
+        (unsigned)pkt->rpm,
+        (unsigned)pkt->status_flags
+    );
+    if (n <= 0 || (size_t)n >= sizeof(canonical)) {
+        return 0;
+    }
+
+    /* CRC-16-CCITT (poly 0x1021, init 0xFFFF) */
+    uint16_t crc = 0xFFFFu;
+    for (int i = 0; i < n; i++) {
+        crc ^= (uint16_t)((uint8_t)canonical[i]) << 8;
+        for (int b = 0; b < 8; b++) {
+            if (crc & 0x8000u) {
+                crc = (uint16_t)((crc << 1) ^ 0x1021u);
+            } else {
+                crc = (uint16_t)(crc << 1);
+            }
+        }
+    }
+    return crc;
 }
 
 int telemetry_to_json(const TelemetryPacket *pkt, char *buf, size_t buf_size) {
@@ -74,14 +113,15 @@ int telemetry_to_json(const TelemetryPacket *pkt, char *buf, size_t buf_size) {
         buf,
         buf_size,
         "{\"device_id\":%u,\"seq_id\":%u,\"uptime_ms\":%u,"
-        "\"temperature_c\":%.2f,\"voltage_v\":%.2f,\"rpm\":%u,\"status_flags\":%u}",
+        "\"temperature_c\":%.2f,\"voltage_v\":%.2f,\"rpm\":%u,\"status_flags\":%u,\"crc16\":%u}",
         (unsigned)pkt->device_id,
         (unsigned)pkt->seq_id,
         (unsigned)pkt->uptime_ms,
         pkt->temperature_c,
         pkt->voltage_v,
         (unsigned)pkt->rpm,
-        (unsigned)pkt->status_flags
+        (unsigned)pkt->status_flags,
+        (unsigned)pkt->crc16
     );
 
     if (written < 0 || (size_t)written >= buf_size) {
