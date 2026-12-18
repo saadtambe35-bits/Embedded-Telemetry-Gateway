@@ -32,10 +32,10 @@ Designed with a clean hardware/transport abstraction so the simulated C sensor n
 | :--- | :--- |
 | `firmware/telemetry.h` | `TelemetryPacket` (24-byte aligned struct), `TelemetryRingBuffer`, status bitmask flags (`STATUS_OVER_TEMP`, `STATUS_LOW_VOLT`). |
 | `firmware/ring_buffer.c` | Fixed-capacity circular buffer with overflow counting and zero dynamic memory allocation. |
-| `firmware/sensor_sim.c` | Smooth thermal, voltage-sag, and RPM physics emulation + bounded `snprintf()` JSON serializer. |
+| `firmware/sensor_sim.c` | Smooth thermal, voltage-sag, and RPM physics emulation + bounded `snprintf()` JSON & 25-byte packed little-endian binary serializer + CRC-16-CCITT. |
 | `firmware/mqtt_client.h`, `firmware/mqtt_client.c` | `libmosquitto` wrapper with `atomic_bool` connection state, exponential reconnect backoff, and MQTT Last Will & Testament (LWT). |
-| `firmware/main.c` | Deterministic sampling loop with `--count`, `--interval`, and `--drop-every` fault-injection flags. |
-| `gateway/validator.py` | Strict UTF-8, JSON schema, type (rejecting `bool`), and physical-bounds validator. |
+| `firmware/main.c` | Deterministic sampling loop with `--id`, `--binary`, `--count`, `--interval`, and `--drop-every` fault-injection flags. |
+| `gateway/validator.py` | Auto-detects 25-byte binary frames (`0xAA 0x55`) or JSON; enforces schema, bounds, and CRC-16-CCITT integrity. |
 | `gateway/gateway.py` | `SequenceTracker` (`ok`, `gap`, `duplicate`, `reset`), UTC timestamping, JSONL logging (`logs/`), LWT monitoring, and `gateway/health` publishing. |
 | `dashboard/app.py` | Zero-dependency Python `ThreadingHTTPServer` + live SVG sparkline dashboard. |
 | `scripts/` | Automated test suites (`test_stage3.sh`, `test_stage4_reliability.sh`, `test_stage5_integration.sh`) and `run_demo.sh`. |
@@ -90,11 +90,14 @@ python3 -m venv .venv
 make
 ```
 
-### Run the Full Live Demo
+### Run in Binary Wire Mode & Multi-Node Fleet
 ```bash
-bash scripts/run_demo.sh
+# Node 101 in default JSON mode (~130B/frame)
+./build/sensor_node --id 101 --interval 500
+
+# Node 102 in compact 25-byte binary mode (~5x less bandwidth)
+./build/sensor_node --id 102 --binary --interval 200
 ```
-Open **http://localhost:8080** in your browser to view live telemetry, sparklines, fault badges, and gateway health counters. Press `Ctrl+C` to stop all processes cleanly.
 
 ---
 

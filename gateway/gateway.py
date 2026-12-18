@@ -162,6 +162,8 @@ class TelemetryGateway:
             print(f"[GW][REJECT] topic={msg.topic} reason={err}", file=sys.stderr, flush=True)
         else:
             seq_status, dropped = self.tracker.track(data["device_id"], data["seq_id"])
+            encoding = data.pop("_encoding", "json")
+            frame_bytes = data.pop("_frame_bytes", len(msg.payload))
             self.valid_count += 1
             enriched = {
                 **data,
@@ -169,11 +171,13 @@ class TelemetryGateway:
                 "source_topic": msg.topic,
                 "seq_status": seq_status,
                 "dropped_since_last": dropped,
+                "encoding": encoding,
+                "frame_bytes": frame_bytes,
             }
             self._append_jsonl(self.valid_log_path, enriched)
             client.publish(VALIDATED_TOPIC, json.dumps(enriched), qos=1)
             print(
-                f"[GW][OK] dev={data['device_id']} seq={data['seq_id']} ({seq_status}) "
+                f"[GW][OK][{encoding.upper()}:{frame_bytes}B] dev={data['device_id']} seq={data['seq_id']} ({seq_status}) "
                 f"T={data['temperature_c']:.2f}C V={data['voltage_v']:.2f}V RPM={data['rpm']}",
                 flush=True,
             )

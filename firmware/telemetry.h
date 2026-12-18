@@ -7,6 +7,9 @@
 
 #define RING_BUFFER_CAPACITY 16
 #define JSON_BUFFER_SIZE 256
+#define BINARY_FRAME_SIZE 25
+#define BINARY_MAGIC_0 0xAAu
+#define BINARY_MAGIC_1 0x55u
 
 /* Status bitmask flags (1 byte = 8 independent hardware/fault flags) */
 #define STATUS_OK        0x00u
@@ -58,6 +61,8 @@ bool ring_buffer_pop(TelemetryRingBuffer *rb, TelemetryPacket *out_pkt);
 void sensor_sim_init(SensorSimState *state, uint16_t device_id);
 TelemetryPacket sensor_sim_sample(SensorSimState *state, uint32_t dt_ms);
 uint16_t telemetry_compute_crc16(const TelemetryPacket *pkt);
+uint16_t crc16_ccitt_bytes(const uint8_t *data, size_t len);
 int telemetry_to_json(const TelemetryPacket *pkt, char *buf, size_t buf_size);
+int telemetry_to_binary(const TelemetryPacket *pkt, uint8_t *buf, size_t buf_size);
 
 #endif /* TELEMETRY_H */

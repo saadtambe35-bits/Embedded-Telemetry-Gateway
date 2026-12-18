@@ -146,9 +146,11 @@ async function refresh() {
     const statuses = Object.entries(devs);
     const statusEl = document.getElementById('node-status');
     if (statuses.length) {
-      const [topic, st] = statuses[0];
-      const cls = st === 'online' ? 'online' : 'offline';
-      statusEl.innerHTML = `<span class="badge ${cls}">${st}</span>`;
+      statusEl.innerHTML = statuses.map(([topic, st]) => {
+        const name = topic.split('/')[1] || topic;
+        const cls = st === 'online' ? 'online' : 'offline';
+        return `<span class="badge ${cls}" style="margin:2px;">${name}: ${st}</span>`;
+      }).join(' ');
     }
 
     document.getElementById('health-val').textContent =
@@ -177,8 +179,10 @@ async function refresh() {
         const dtSec = (t1 - t0) / 1000;
         if (dtSec > 0) {
           const hz = (recent.length - 1) / dtSec;
-          const bps = hz * 130; // ~130B JSON telemetry frame
-          document.getElementById('rate-val').textContent = `${hz.toFixed(1)} Hz | ${bps.toFixed(0)} B/s`;
+          const avgBytes = recent.reduce((acc, s) => acc + (s.frame_bytes || 130), 0) / recent.length;
+          const bps = hz * avgBytes;
+          const enc = (latest.encoding || 'json').toUpperCase();
+          document.getElementById('rate-val').textContent = `${hz.toFixed(1)} Hz | ${bps.toFixed(0)} B/s (${enc} ${avgBytes.toFixed(0)}B)`;
         }
       }
 
