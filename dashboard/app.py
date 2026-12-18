@@ -7,7 +7,6 @@ from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import signal
-import sys
 import threading
 from typing import Any
 
@@ -16,7 +15,6 @@ import paho.mqtt.client as mqtt
 VALIDATED_TOPIC = "gateway/telemetry/validated"
 ERROR_TOPIC = "gateway/telemetry/errors"
 HEALTH_TOPIC = "gateway/health"
-CMD_TOPIC = "devices/node_101/cmd"
 RAW_INJECT_TOPIC = "devices/node_101/telemetry"
 
 HTML_PAGE = """<!DOCTYPE html>
@@ -33,22 +31,26 @@ HTML_PAGE = """<!DOCTYPE html>
   * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
   body { margin: 0; padding: 20px; background: var(--bg); color: var(--text); }
   h1 { margin: 0 0 4px 0; font-size: 1.5rem; }
+  h2 { margin: 0 0 10px 0; font-size: 1.1rem; color: var(--accent); }
   .sub { color: var(--muted); font-size: 0.9rem; margin-bottom: 18px; }
-  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 14px; margin-bottom: 18px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px; margin-bottom: 18px; }
   .card { background: var(--card); border-radius: 10px; padding: 16px; border: 1px solid #334155; }
-  .label { color: var(--muted); font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.05em; }
-  .val { font-size: 1.8rem; font-weight: 700; margin-top: 6px; }
-  .badge { display: inline-block; padding: 4px 10px; border-radius: 999px; font-size: 0.8rem; font-weight: 600; }
+  .node-section { background: rgba(30,41,59,0.55); border: 1px solid #334155; border-radius: 12px; padding: 16px; margin-bottom: 18px; }
+  .node-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 12px; }
+  .label { color: var(--muted); font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.05em; }
+  .val { font-size: 1.6rem; font-weight: 700; margin-top: 4px; }
+  .badge { display: inline-block; padding: 4px 10px; border-radius: 999px; font-size: 0.78rem; font-weight: 600; }
   .online { background: rgba(34,197,94,0.18); color: var(--ok); }
   .offline { background: rgba(239,68,68,0.18); color: var(--bad); }
   .warn { background: rgba(245,158,11,0.18); color: var(--warn); }
-  .charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 14px; margin-bottom: 18px; }
-  svg { width: 100%; height: 140px; background: #0b1220; border-radius: 8px; margin-top: 8px; }
-  table { width: 100%; border-collapse: collapse; font-size: 0.85rem; }
+  .charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; }
+  svg { width: 100%; height: 120px; background: #0b1220; border-radius: 8px; margin-top: 8px; }
+  table { width: 100%; border-collapse: collapse; font-size: 0.84rem; }
   th, td { padding: 8px 10px; border-bottom: 1px solid #334155; text-align: left; }
   th { color: var(--muted); font-weight: 600; }
   .btn { background: #334155; color: var(--text); border: 1px solid #475569; border-radius: 6px; padding: 6px 10px; cursor: pointer; font-size: 0.8rem; margin: 4px 4px 0 0; }
   .btn:hover { background: #475569; }
+  select { background: #0f172a; color: var(--text); border: 1px solid #475569; border-radius: 6px; padding: 5px 8px; font-size: 0.8rem; }
 </style>
 </head>
 <body>
@@ -57,64 +59,35 @@ HTML_PAGE = """<!DOCTYPE html>
 
   <div class="grid">
     <div class="card">
-      <div class="label">Node Status</div>
-      <div class="val" id="node-status"><span class="badge offline">waiting</span></div>
-    </div>
-    <div class="card">
-      <div class="label">Temperature</div>
-      <div class="val" id="temp-val">-- &deg;C</div>
-      <div style="font-size:0.75rem;color:var(--muted);margin-top:4px;" id="temp-stats">min -- | max -- | avg --</div>
-    </div>
-    <div class="card">
-      <div class="label">Bus Voltage</div>
-      <div class="val" id="volt-val">-- V</div>
-      <div style="font-size:0.75rem;color:var(--muted);margin-top:4px;" id="volt-stats">min -- | max -- | avg --</div>
-    </div>
-    <div class="card">
-      <div class="label">Motor Speed</div>
-      <div class="val" id="rpm-val">-- RPM</div>
-      <div style="font-size:0.75rem;color:var(--muted);margin-top:4px;" id="rpm-stats">min -- | max -- | avg --</div>
+      <div class="label">Connected Nodes</div>
+      <div style="margin-top:8px;" id="node-status"><span class="badge offline">waiting</span></div>
     </div>
     <div class="card">
       <div class="label">Gateway Health</div>
       <div style="margin-top:6px;" id="health-badge"><span class="badge online">HEALTHY</span></div>
-      <div style="margin-top:8px;font-size:0.9rem;" id="health-val">valid: 0 | invalid: 0 | dropped: 0 | dupes: 0</div>
-    </div>
-    <div class="card">
-      <div class="label">Fault Flags</div>
-      <div class="val" id="flags-val"><span class="badge online">OK</span></div>
-    </div>
-    <div class="card">
-      <div class="label">Transfer Rate &amp; Bandwidth</div>
-      <div class="val" id="rate-val" style="font-size:1.3rem;">-- Hz | -- B/s</div>
+      <div style="margin-top:8px;font-size:0.88rem;" id="health-val">valid: 0 | invalid: 0 | dropped: 0 | dupes: 0</div>
     </div>
     <div class="card">
       <div class="label">Remote Node Control (MQTT)</div>
+      <div style="margin-top:6px;display:flex;align-items:center;gap:8px;">
+        <span style="font-size:0.78rem;color:var(--muted);">Target:</span>
+        <select id="cmd-target">
+          <option value="all">All Nodes</option>
+        </select>
+        <span id="cmd-ack" style="font-size:0.75rem;color:var(--accent);"></span>
+      </div>
       <div style="margin-top:6px;">
-        <button class="btn" onclick="sendCmd({interval_ms:1000})">1 Hz</button>
-        <button class="btn" onclick="sendCmd({interval_ms:500})">2 Hz</button>
-        <button class="btn" onclick="sendCmd({interval_ms:200})">5 Hz</button>
-        <button class="btn" onclick="sendCmd({interval_ms:100})">10 Hz</button>
-        <button class="btn" onclick="sendCmd({pause:true})">Pause</button>
-        <button class="btn" onclick="sendCmd({pause:false})">Resume</button>
+        <button class="btn" onclick="sendCmd({interval_ms:1000}, '1 Hz')">1 Hz</button>
+        <button class="btn" onclick="sendCmd({interval_ms:500}, '2 Hz')">2 Hz</button>
+        <button class="btn" onclick="sendCmd({interval_ms:200}, '5 Hz')">5 Hz</button>
+        <button class="btn" onclick="sendCmd({interval_ms:100}, '10 Hz')">10 Hz</button>
+        <button class="btn" onclick="sendCmd({pause:true}, 'Paused')">Pause</button>
+        <button class="btn" onclick="sendCmd({pause:false}, 'Resumed')">Resume</button>
       </div>
     </div>
   </div>
 
-  <div class="charts">
-    <div class="card">
-      <div class="label">Temperature (&deg;C)</div>
-      <svg id="chart-temp" viewBox="0 0 300 100" preserveAspectRatio="none"></svg>
-    </div>
-    <div class="card">
-      <div class="label">Bus Voltage (V)</div>
-      <svg id="chart-volt" viewBox="0 0 300 100" preserveAspectRatio="none"></svg>
-    </div>
-    <div class="card">
-      <div class="label">Motor RPM</div>
-      <svg id="chart-rpm" viewBox="0 0 300 100" preserveAspectRatio="none"></svg>
-    </div>
-  </div>
+  <div id="nodes-container"></div>
 
   <div class="card" style="margin-bottom:14px;">
     <div class="label" style="margin-bottom:8px;">Recent Validated Packets</div>
@@ -137,9 +110,8 @@ HTML_PAGE = """<!DOCTYPE html>
   </div>
 
 <script>
-function drawSparkline(svgId, values, color, minPad) {
-  const svg = document.getElementById(svgId);
-  if (!values.length) { svg.innerHTML = ''; return; }
+function sparklineSvg(values, color, minPad) {
+  if (!values.length) return '';
   const min = Math.min(...values) - minPad;
   const max = Math.max(...values) + minPad;
   const span = (max - min) || 1;
@@ -148,7 +120,78 @@ function drawSparkline(svgId, values, color, minPad) {
     const y = 92 - ((v - min) / span) * 84;
     return `${x.toFixed(1)},${y.toFixed(1)}`;
   }).join(' ');
-  svg.innerHTML = `<polyline fill="none" stroke="${color}" stroke-width="2.5" points="${pts}" />`;
+  return `<polyline fill="none" stroke="${color}" stroke-width="2.5" points="${pts}" />`;
+}
+
+function statsText(arr, d) {
+  if (!arr.length) return 'min -- | max -- | avg --';
+  const mn = Math.min(...arr).toFixed(d);
+  const mx = Math.max(...arr).toFixed(d);
+  const av = (arr.reduce((a, b) => a + b, 0) / arr.length).toFixed(d);
+  return `min ${mn} | max ${mx} | avg ${av}`;
+}
+
+function rateText(arr) {
+  if (arr.length < 2) return '-- Hz | -- B/s';
+  const recent = arr.slice(-10);
+  const t0 = Date.parse(recent[0].received_at);
+  const t1 = Date.parse(recent[recent.length - 1].received_at);
+  const dtSec = (t1 - t0) / 1000;
+  if (dtSec <= 0) return '-- Hz | -- B/s';
+  const hz = (recent.length - 1) / dtSec;
+  const avgBytes = recent.reduce((a, s) => a + (s.frame_bytes || 126), 0) / recent.length;
+  const bps = hz * avgBytes;
+  const enc = (recent[recent.length - 1].encoding || 'json').toUpperCase();
+  return `${hz.toFixed(1)} Hz | ${bps.toFixed(0)} B/s (${enc} ${avgBytes.toFixed(0)}B)`;
+}
+
+function ensureNodeCard(nodeId) {
+  const container = document.getElementById('nodes-container');
+  let sec = document.getElementById(`sec-${nodeId}`);
+  if (sec) return sec;
+
+  sec = document.createElement('div');
+  sec.className = 'node-section';
+  sec.id = `sec-${nodeId}`;
+  sec.innerHTML = `
+    <div class="node-head">
+      <div style="display:flex;align-items:center;gap:10px;">
+        <h2 style="margin:0;">${nodeId}</h2>
+        <span id="badge-${nodeId}"><span class="badge online">online</span></span>
+        <span id="flags-${nodeId}"><span class="badge online">OK</span></span>
+      </div>
+      <div style="font-size:0.9rem;color:var(--accent);font-weight:600;" id="rate-${nodeId}">-- Hz | -- B/s</div>
+    </div>
+    <div class="charts">
+      <div class="card">
+        <div class="label">Temperature</div>
+        <div class="val" id="temp-${nodeId}">-- &deg;C</div>
+        <div style="font-size:0.75rem;color:var(--muted);" id="temp-st-${nodeId}">--</div>
+        <svg id="svg-temp-${nodeId}" viewBox="0 0 300 100" preserveAspectRatio="none"></svg>
+      </div>
+      <div class="card">
+        <div class="label">Bus Voltage</div>
+        <div class="val" id="volt-${nodeId}">-- V</div>
+        <div style="font-size:0.75rem;color:var(--muted);" id="volt-st-${nodeId}">--</div>
+        <svg id="svg-volt-${nodeId}" viewBox="0 0 300 100" preserveAspectRatio="none"></svg>
+      </div>
+      <div class="card">
+        <div class="label">Motor Speed</div>
+        <div class="val" id="rpm-${nodeId}">-- RPM</div>
+        <div style="font-size:0.75rem;color:var(--muted);" id="rpm-st-${nodeId}">--</div>
+        <svg id="svg-rpm-${nodeId}" viewBox="0 0 300 100" preserveAspectRatio="none"></svg>
+      </div>
+    </div>`;
+  container.appendChild(sec);
+
+  const sel = document.getElementById('cmd-target');
+  if (![...sel.options].some(o => o.value === nodeId)) {
+    const opt = document.createElement('option');
+    opt.value = nodeId;
+    opt.textContent = nodeId;
+    sel.appendChild(opt);
+  }
+  return sec;
 }
 
 async function refresh() {
@@ -156,6 +199,7 @@ async function refresh() {
     const res = await fetch('/api/state');
     const data = await res.json();
     const samples = data.samples || [];
+    const nodes = data.nodes || {};
     const health = data.health || {};
 
     const devs = health.devices || {};
@@ -183,36 +227,41 @@ async function refresh() {
     document.getElementById('health-val').textContent =
       `valid: ${health.valid ?? 0} | invalid: ${inv} | dropped: ${drp} | dupes: ${dup}`;
 
-    if (samples.length) {
-      const latest = samples[samples.length - 1];
-      document.getElementById('temp-val').textContent = `${latest.temperature_c.toFixed(2)} °C`;
-      document.getElementById('volt-val').textContent = `${latest.voltage_v.toFixed(2)} V`;
-      document.getElementById('rpm-val').textContent = `${latest.rpm} RPM`;
+    for (const nodeId of Object.keys(nodes).sort()) {
+      const arr = nodes[nodeId];
+      if (!arr || !arr.length) continue;
+      ensureNodeCard(nodeId);
+      const latest = arr[arr.length - 1];
+
+      const st = devs[`devices/${nodeId}/status`] || 'online';
+      document.getElementById(`badge-${nodeId}`).innerHTML =
+        `<span class="badge ${st === 'online' ? 'online' : 'offline'}">${st}</span>`;
 
       const f = latest.status_flags || 0;
       const flags = [];
       if (f & 1) flags.push('<span class="badge warn">OVER_TEMP</span>');
       if (f & 2) flags.push('<span class="badge warn">LOW_VOLT</span>');
-      document.getElementById('flags-val').innerHTML = flags.length ? flags.join(' ') : '<span class="badge online">OK</span>';
+      document.getElementById(`flags-${nodeId}`).innerHTML =
+        flags.length ? flags.join(' ') : '<span class="badge online">OK</span>';
 
-      drawSparkline('chart-temp', samples.map(s => s.temperature_c), '#f97316', 1);
-      drawSparkline('chart-volt', samples.map(s => s.voltage_v), '#38bdf8', 0.2);
-      drawSparkline('chart-rpm', samples.map(s => s.rpm), '#22c55e', 50);
+      document.getElementById(`rate-${nodeId}`).textContent = rateText(arr);
+      document.getElementById(`temp-${nodeId}`).textContent = `${latest.temperature_c.toFixed(2)} °C`;
+      document.getElementById(`volt-${nodeId}`).textContent = `${latest.voltage_v.toFixed(2)} V`;
+      document.getElementById(`rpm-${nodeId}`).textContent = `${latest.rpm} RPM`;
 
-      if (samples.length >= 2) {
-        const recent = samples.slice(-10);
-        const t0 = Date.parse(recent[0].received_at);
-        const t1 = Date.parse(recent[recent.length - 1].received_at);
-        const dtSec = (t1 - t0) / 1000;
-        if (dtSec > 0) {
-          const hz = (recent.length - 1) / dtSec;
-          const avgBytes = recent.reduce((acc, s) => acc + (s.frame_bytes || 130), 0) / recent.length;
-          const bps = hz * avgBytes;
-          const enc = (latest.encoding || 'json').toUpperCase();
-          document.getElementById('rate-val').textContent = `${hz.toFixed(1)} Hz | ${bps.toFixed(0)} B/s (${enc} ${avgBytes.toFixed(0)}B)`;
-        }
-      }
+      const temps = arr.map(s => s.temperature_c);
+      const volts = arr.map(s => s.voltage_v);
+      const rpms = arr.map(s => s.rpm);
+      document.getElementById(`temp-st-${nodeId}`).textContent = statsText(temps, 1);
+      document.getElementById(`volt-st-${nodeId}`).textContent = statsText(volts, 2);
+      document.getElementById(`rpm-st-${nodeId}`).textContent = statsText(rpms, 0);
 
+      document.getElementById(`svg-temp-${nodeId}`).innerHTML = sparklineSvg(temps, '#f97316', 1);
+      document.getElementById(`svg-volt-${nodeId}`).innerHTML = sparklineSvg(volts, '#38bdf8', 0.2);
+      document.getElementById(`svg-rpm-${nodeId}`).innerHTML = sparklineSvg(rpms, '#22c55e', 50);
+    }
+
+    if (samples.length) {
       const rows = samples.slice(-8).reverse().map(s => `
         <tr>
           <td>${s.seq_id}</td>
@@ -226,19 +275,6 @@ async function refresh() {
           <td>${s.received_at}</td>
         </tr>`).join('');
       document.getElementById('log-body').innerHTML = rows;
-
-      const temps = samples.map(s => s.temperature_c);
-      const volts = samples.map(s => s.voltage_v);
-      const rpms = samples.map(s => s.rpm);
-      const stats = (arr, d) => {
-        const mn = Math.min(...arr).toFixed(d);
-        const mx = Math.max(...arr).toFixed(d);
-        const av = (arr.reduce((a, b) => a + b, 0) / arr.length).toFixed(d);
-        return `min ${mn} | max ${mx} | avg ${av}`;
-      };
-      document.getElementById('temp-stats').textContent = stats(temps, 1);
-      document.getElementById('volt-stats').textContent = stats(volts, 2);
-      document.getElementById('rpm-stats').textContent = stats(rpms, 0);
     }
 
     const errors = data.errors || [];
@@ -255,13 +291,19 @@ async function refresh() {
     console.error(e);
   }
 }
-async function sendCmd(cmd) {
+
+async function sendCmd(cmd, label) {
+  const target = document.getElementById('cmd-target').value;
   await fetch('/api/cmd', {
     method: 'POST',
     headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify(cmd)
+    body: JSON.stringify({target, cmd})
   });
+  const ack = document.getElementById('cmd-ack');
+  ack.textContent = `Sent ${label} -> ${target}`;
+  setTimeout(() => { ack.textContent = ''; }, 2500);
 }
+
 async function runScenario(name) {
   await fetch('/api/scenario', {
     method: 'POST',
@@ -290,6 +332,7 @@ class DashboardState:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._samples: deque[dict[str, Any]] = deque(maxlen=60)
+        self._samples_by_node: dict[str, deque[dict[str, Any]]] = {}
         self._errors: deque[dict[str, Any]] = deque(maxlen=20)
         self._health: dict[str, Any] = {
             "valid": 0,
@@ -300,8 +343,12 @@ class DashboardState:
         }
 
     def add_sample(self, sample: dict[str, Any]) -> None:
+        node_key = f"node_{sample.get('device_id', 'unknown')}"
         with self._lock:
             self._samples.append(sample)
+            if node_key not in self._samples_by_node:
+                self._samples_by_node[node_key] = deque(maxlen=60)
+            self._samples_by_node[node_key].append(sample)
 
     def add_error(self, err: dict[str, Any]) -> None:
         with self._lock:
@@ -311,10 +358,20 @@ class DashboardState:
         with self._lock:
             self._health = health
 
+    def known_nodes(self) -> list[str]:
+        with self._lock:
+            nodes = set(self._samples_by_node.keys())
+            for topic in self._health.get("devices", {}):
+                parts = topic.split("/")
+                if len(parts) >= 2:
+                    nodes.add(parts[1])
+            return sorted(nodes) or ["node_101"]
+
     def snapshot(self) -> dict[str, Any]:
         with self._lock:
             return {
                 "samples": list(self._samples),
+                "nodes": {k: list(v) for k, v in self._samples_by_node.items()},
                 "errors": list(self._errors),
                 "health": dict(self._health),
             }
@@ -341,30 +398,38 @@ def make_handler(state: DashboardState, mqtt_client: mqtt.Client) -> type[BaseHT
                 self.send_error(404)
 
         def do_POST(self) -> None:  # noqa: N802
+            length = int(self.headers.get("Content-Length", "0"))
+            raw = self.rfile.read(length) if length > 0 else b"{}"
+            try:
+                req = json.loads(raw.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                req = {}
+
             if self.path == "/api/cmd":
-                length = int(self.headers.get("Content-Length", "0"))
-                raw = self.rfile.read(length) if length > 0 else b"{}"
-                mqtt_client.publish(CMD_TOPIC, raw, qos=1)
-                resp = b'{"status":"sent"}'
+                target = req.get("target", "all")
+                cmd_payload = req.get("cmd", req)
+                payload_bytes = json.dumps(cmd_payload).encode("utf-8")
+                targets = state.known_nodes() if target == "all" else [target]
+                for node in targets:
+                    mqtt_client.publish(f"devices/{node}/cmd", payload_bytes, qos=1)
+                resp = json.dumps({"status": "sent", "targets": targets}).encode("utf-8")
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(resp)))
                 self.end_headers()
                 self.wfile.write(resp)
             elif self.path == "/api/scenario":
-                length = int(self.headers.get("Content-Length", "0"))
-                raw = self.rfile.read(length) if length > 0 else b"{}"
-                try:
-                    req = json.loads(raw.decode("utf-8"))
-                except (UnicodeDecodeError, json.JSONDecodeError):
-                    req = {}
                 sc = req.get("scenario", "")
+                targets = state.known_nodes()
                 if sc == "normal":
-                    mqtt_client.publish(CMD_TOPIC, json.dumps({"drop_every": 0, "fault": False, "pause": False}), qos=1)
+                    for node in targets:
+                        mqtt_client.publish(f"devices/{node}/cmd", json.dumps({"drop_every": 0, "fault": False, "pause": False}), qos=1)
                 elif sc == "drop_on":
-                    mqtt_client.publish(CMD_TOPIC, json.dumps({"drop_every": 3}), qos=1)
+                    for node in targets:
+                        mqtt_client.publish(f"devices/{node}/cmd", json.dumps({"drop_every": 3}), qos=1)
                 elif sc == "fault_on":
-                    mqtt_client.publish(CMD_TOPIC, json.dumps({"fault": True}), qos=1)
+                    for node in targets:
+                        mqtt_client.publish(f"devices/{node}/cmd", json.dumps({"fault": True}), qos=1)
                 elif sc == "bad_crc":
                     bad = {"device_id": 101, "seq_id": 99999, "uptime_ms": 100, "temperature_c": 42.0, "voltage_v": 12.1, "rpm": 1500, "status_flags": 0, "crc16": 12345}
                     mqtt_client.publish(RAW_INJECT_TOPIC, json.dumps(bad), qos=1)
@@ -376,7 +441,7 @@ def make_handler(state: DashboardState, mqtt_client: mqtt.Client) -> type[BaseHT
                     if snap:
                         last = snap[-1]
                         dup = {k: last[k] for k in ("device_id", "seq_id", "uptime_ms", "temperature_c", "voltage_v", "rpm", "status_flags", "crc16") if k in last}
-                        mqtt_client.publish(RAW_INJECT_TOPIC, json.dumps(dup), qos=1)
+                        mqtt_client.publish(f"devices/node_{dup['device_id']}/telemetry", json.dumps(dup), qos=1)
                 resp = b'{"status":"ok"}'
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
