@@ -17,6 +17,7 @@ from gateway.validator import validate_payload
 RAW_TOPIC = "devices/+/telemetry"
 STATUS_TOPIC = "devices/+/status"
 VALIDATED_TOPIC = "gateway/telemetry/validated"
+ERROR_TOPIC = "gateway/telemetry/errors"
 HEALTH_TOPIC = "gateway/health"
 
 
@@ -159,6 +160,7 @@ class TelemetryGateway:
                 "raw": msg.payload.decode("utf-8", errors="replace"),
             }
             self._append_jsonl(self.error_log_path, err_record)
+            client.publish(ERROR_TOPIC, json.dumps(err_record), qos=1)
             print(f"[GW][REJECT] topic={msg.topic} reason={err}", file=sys.stderr, flush=True)
         else:
             seq_status, dropped = self.tracker.track(data["device_id"], data["seq_id"])

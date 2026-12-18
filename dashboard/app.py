@@ -14,6 +14,7 @@ from typing import Any
 import paho.mqtt.client as mqtt
 
 VALIDATED_TOPIC = "gateway/telemetry/validated"
+ERROR_TOPIC = "gateway/telemetry/errors"
 HEALTH_TOPIC = "gateway/health"
 CMD_TOPIC = "devices/node_101/cmd"
 RAW_INJECT_TOPIC = "devices/node_101/telemetry"
@@ -52,7 +53,7 @@ HTML_PAGE = """<!DOCTYPE html>
 </head>
 <body>
   <h1>Embedded Telemetry Gateway</h1>
-  <div class="sub">Real-time C Sensor Node &rarr; Mosquitto MQTT &rarr; Python Gateway</div>
+  <div class="sub">Pipeline: C Nodes (JSON + 25B Binary) &rarr; Mosquitto (:1883) &rarr; Python Validator &amp; CRC-16 &rarr; Live Console</div>
 
   <div class="grid">
     <div class="card">
@@ -62,14 +63,17 @@ HTML_PAGE = """<!DOCTYPE html>
     <div class="card">
       <div class="label">Temperature</div>
       <div class="val" id="temp-val">-- &deg;C</div>
+      <div style="font-size:0.75rem;color:var(--muted);margin-top:4px;" id="temp-stats">min -- | max -- | avg --</div>
     </div>
     <div class="card">
       <div class="label">Bus Voltage</div>
       <div class="val" id="volt-val">-- V</div>
+      <div style="font-size:0.75rem;color:var(--muted);margin-top:4px;" id="volt-stats">min -- | max -- | avg --</div>
     </div>
     <div class="card">
       <div class="label">Motor Speed</div>
       <div class="val" id="rpm-val">-- RPM</div>
+      <div style="font-size:0.75rem;color:var(--muted);margin-top:4px;" id="rpm-stats">min -- | max -- | avg --</div>
     </div>
     <div class="card">
       <div class="label">Gateway Health</div>
@@ -112,13 +116,23 @@ HTML_PAGE = """<!DOCTYPE html>
     </div>
   </div>
 
-  <div class="card">
+  <div class="card" style="margin-bottom:14px;">
     <div class="label" style="margin-bottom:8px;">Recent Validated Packets</div>
     <table>
       <thead>
-        <tr><th>Seq</th><th>Device</th><th>Temp (&deg;C)</th><th>Voltage (V)</th><th>RPM</th><th>Seq Status</th><th>Received At (UTC)</th></tr>
+        <tr><th>Seq</th><th>Device</th><th>Encoding</th><th>Temp (&deg;C)</th><th>Voltage (V)</th><th>RPM</th><th>CRC-16</th><th>Seq Status</th><th>Received At (UTC)</th></tr>
       </thead>
       <tbody id="log-body"></tbody>
+    </table>
+  </div>
+
+  <div class="card">
+    <div class="label" style="margin-bottom:8px;">Rejected &amp; Error Audit Log</div>
+    <table>
+      <thead>
+        <tr><th>Received At (UTC)</th><th>Topic</th><th>Rejection Reason</th><th>Raw Payload</th></tr>
+      </thead>
+      <tbody id="err-body"></tbody>
     </table>
   </div>
 
@@ -202,15 +216,41 @@ async function refresh() {
       const rows = samples.slice(-8).reverse().map(s => `
         <tr>
           <td>${s.seq_id}</td>
-          <td>${s.device_id}</td>
+          <td>node_${s.device_id}</td>
+          <td>${(s.encoding || 'json').toUpperCase()} (${s.frame_bytes || '--'}B)</td>
           <td>${s.temperature_c.toFixed(2)}</td>
           <td>${s.voltage_v.toFixed(2)}</td>
           <td>${s.rpm}</td>
+          <td>0x${(s.crc16 ?? 0).toString(16).toUpperCase().padStart(4, '0')}</td>
           <td>${s.seq_status}</td>
           <td>${s.received_at}</td>
         </tr>`).join('');
       document.getElementById('log-body').innerHTML = rows;
+
+      const temps = samples.map(s => s.temperature_c);
+      const volts = samples.map(s => s.voltage_v);
+      const rpms = samples.map(s => s.rpm);
+      const stats = (arr, d) => {
+        const mn = Math.min(...arr).toFixed(d);
+        const mx = Math.max(...arr).toFixed(d);
+        const av = (arr.reduce((a, b) => a + b, 0) / arr.length).toFixed(d);
+        return `min ${mn} | max ${mx} | avg ${av}`;
+      };
+      document.getElementById('temp-stats').textContent = stats(temps, 1);
+      document.getElementById('volt-stats').textContent = stats(volts, 2);
+      document.getElementById('rpm-stats').textContent = stats(rpms, 0);
     }
+
+    const errors = data.errors || [];
+    document.getElementById('err-body').innerHTML = errors.length
+      ? errors.slice(-6).reverse().map(e => `
+        <tr>
+          <td>${e.received_at}</td>
+          <td>${e.topic}</td>
+          <td><span class="badge offline">${e.error}</span></td>
+          <td style="font-family:monospace;font-size:0.75rem;max-width:340px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${e.raw}</td>
+        </tr>`).join('')
+      : '<tr><td colspan="4" style="color:var(--muted);">No rejected packets yet</td></tr>';
   } catch (e) {
     console.error(e);
   }
@@ -250,6 +290,7 @@ class DashboardState:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._samples: deque[dict[str, Any]] = deque(maxlen=60)
+        self._errors: deque[dict[str, Any]] = deque(maxlen=20)
         self._health: dict[str, Any] = {
             "valid": 0,
             "invalid": 0,
@@ -262,6 +303,10 @@ class DashboardState:
         with self._lock:
             self._samples.append(sample)
 
+    def add_error(self, err: dict[str, Any]) -> None:
+        with self._lock:
+            self._errors.append(err)
+
     def set_health(self, health: dict[str, Any]) -> None:
         with self._lock:
             self._health = health
@@ -270,6 +315,7 @@ class DashboardState:
         with self._lock:
             return {
                 "samples": list(self._samples),
+                "errors": list(self._errors),
                 "health": dict(self._health),
             }
 
@@ -358,8 +404,8 @@ def main() -> None:
 
     def on_connect(client: mqtt.Client, userdata: Any, flags: Any, rc: Any, props: Any) -> None:
         if rc == 0:
-            client.subscribe([(VALIDATED_TOPIC, 1), (HEALTH_TOPIC, 1)])
-            print(f"[DASH] Subscribed to {VALIDATED_TOPIC}, {HEALTH_TOPIC}", flush=True)
+            client.subscribe([(VALIDATED_TOPIC, 1), (ERROR_TOPIC, 1), (HEALTH_TOPIC, 1)])
+            print(f"[DASH] Subscribed to {VALIDATED_TOPIC}, {ERROR_TOPIC}, {HEALTH_TOPIC}", flush=True)
 
     def on_message(client: mqtt.Client, userdata: Any, msg: mqtt.MQTTMessage) -> None:
         try:
@@ -368,6 +414,8 @@ def main() -> None:
             return
         if msg.topic == VALIDATED_TOPIC:
             state.add_sample(payload)
+        elif msg.topic == ERROR_TOPIC:
+            state.add_error(payload)
         elif msg.topic == HEALTH_TOPIC:
             state.set_health(payload)
 

@@ -13,12 +13,18 @@ GW_PID=$!
 .venv/bin/python -m dashboard.app &
 DASH_PID=$!
 
+sleep 1
+
+# Launch Node 102 in compact 25-byte binary mode in background
+./build/sensor_node --id 102 --binary --interval 350 &
+NODE2_PID=$!
+
 cleanup() {
     echo "Stopping demo processes..."
-    kill "$GW_PID" "$DASH_PID" 2>/dev/null || true
+    kill "$NODE2_PID" "$GW_PID" "$DASH_PID" 2>/dev/null || true
 }
 trap cleanup EXIT INT TERM
 
-sleep 1
+echo "Multi-node demo running (node_101=JSON, node_102=25B Binary)."
 echo "Open http://localhost:8080 in your browser. Press Ctrl+C to stop."
-./build/sensor_node --interval 500
+./build/sensor_node --id 101 --interval 500
