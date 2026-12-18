@@ -1,0 +1,285 @@
+"""Live web dashboard for Embedded Telemetry Gateway (zero external web dependencies)."""
+
+from __future__ import annotations
+
+import argparse
+from collections import deque
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import signal
+import sys
+import threading
+from typing import Any
+
+import paho.mqtt.client as mqtt
+
+VALIDATED_TOPIC = "gateway/telemetry/validated"
+HEALTH_TOPIC = "gateway/health"
+
+HTML_PAGE = """<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Embedded Telemetry Gateway</title>
+<style>
+  :root {
+    --bg: #0f172a; --card: #1e293b; --text: #e2e8f0;
+    --muted: #94a3b8; --ok: #22c55e; --warn: #f59e0b; --bad: #ef4444; --accent: #38bdf8;
+  }
+  * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+  body { margin: 0; padding: 20px; background: var(--bg); color: var(--text); }
+  h1 { margin: 0 0 4px 0; font-size: 1.5rem; }
+  .sub { color: var(--muted); font-size: 0.9rem; margin-bottom: 18px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 14px; margin-bottom: 18px; }
+  .card { background: var(--card); border-radius: 10px; padding: 16px; border: 1px solid #334155; }
+  .label { color: var(--muted); font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.05em; }
+  .val { font-size: 1.8rem; font-weight: 700; margin-top: 6px; }
+  .badge { display: inline-block; padding: 4px 10px; border-radius: 999px; font-size: 0.8rem; font-weight: 600; }
+  .online { background: rgba(34,197,94,0.18); color: var(--ok); }
+  .offline { background: rgba(239,68,68,0.18); color: var(--bad); }
+  .warn { background: rgba(245,158,11,0.18); color: var(--warn); }
+  .charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 14px; margin-bottom: 18px; }
+  svg { width: 100%; height: 140px; background: #0b1220; border-radius: 8px; margin-top: 8px; }
+  table { width: 100%; border-collapse: collapse; font-size: 0.85rem; }
+  th, td { padding: 8px 10px; border-bottom: 1px solid #334155; text-align: left; }
+  th { color: var(--muted); font-weight: 600; }
+</style>
+</head>
+<body>
+  <h1>Embedded Telemetry Gateway</h1>
+  <div class="sub">Real-time C Sensor Node &rarr; Mosquitto MQTT &rarr; Python Gateway</div>
+
+  <div class="grid">
+    <div class="card">
+      <div class="label">Node Status</div>
+      <div class="val" id="node-status"><span class="badge offline">waiting</span></div>
+    </div>
+    <div class="card">
+      <div class="label">Temperature</div>
+      <div class="val" id="temp-val">-- &deg;C</div>
+    </div>
+    <div class="card">
+      <div class="label">Bus Voltage</div>
+      <div class="val" id="volt-val">-- V</div>
+    </div>
+    <div class="card">
+      <div class="label">Motor Speed</div>
+      <div class="val" id="rpm-val">-- RPM</div>
+    </div>
+    <div class="card">
+      <div class="label">Gateway Health</div>
+      <div style="margin-top:8px;font-size:0.9rem;" id="health-val">valid: 0 | invalid: 0 | dropped: 0 | dupes: 0</div>
+    </div>
+    <div class="card">
+      <div class="label">Fault Flags</div>
+      <div class="val" id="flags-val"><span class="badge online">OK</span></div>
+    </div>
+  </div>
+
+  <div class="charts">
+    <div class="card">
+      <div class="label">Temperature (&deg;C)</div>
+      <svg id="chart-temp" viewBox="0 0 300 100" preserveAspectRatio="none"></svg>
+    </div>
+    <div class="card">
+      <div class="label">Bus Voltage (V)</div>
+      <svg id="chart-volt" viewBox="0 0 300 100" preserveAspectRatio="none"></svg>
+    </div>
+    <div class="card">
+      <div class="label">Motor RPM</div>
+      <svg id="chart-rpm" viewBox="0 0 300 100" preserveAspectRatio="none"></svg>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="label" style="margin-bottom:8px;">Recent Validated Packets</div>
+    <table>
+      <thead>
+        <tr><th>Seq</th><th>Device</th><th>Temp (&deg;C)</th><th>Voltage (V)</th><th>RPM</th><th>Seq Status</th><th>Received At (UTC)</th></tr>
+      </thead>
+      <tbody id="log-body"></tbody>
+    </table>
+  </div>
+
+<script>
+function drawSparkline(svgId, values, color, minPad) {
+  const svg = document.getElementById(svgId);
+  if (!values.length) { svg.innerHTML = ''; return; }
+  const min = Math.min(...values) - minPad;
+  const max = Math.max(...values) + minPad;
+  const span = (max - min) || 1;
+  const pts = values.map((v, i) => {
+    const x = values.length === 1 ? 150 : (i / (values.length - 1)) * 290 + 5;
+    const y = 92 - ((v - min) / span) * 84;
+    return `${x.toFixed(1)},${y.toFixed(1)}`;
+  }).join(' ');
+  svg.innerHTML = `<polyline fill="none" stroke="${color}" stroke-width="2.5" points="${pts}" />`;
+}
+
+async function refresh() {
+  try {
+    const res = await fetch('/api/state');
+    const data = await res.json();
+    const samples = data.samples || [];
+    const health = data.health || {};
+
+    const devs = health.devices || {};
+    const statuses = Object.entries(devs);
+    const statusEl = document.getElementById('node-status');
+    if (statuses.length) {
+      const [topic, st] = statuses[0];
+      const cls = st === 'online' ? 'online' : 'offline';
+      statusEl.innerHTML = `<span class="badge ${cls}">${st}</span>`;
+    }
+
+    document.getElementById('health-val').textContent =
+      `valid: ${health.valid ?? 0} | invalid: ${health.invalid ?? 0} | dropped: ${health.dropped ?? 0} | dupes: ${health.duplicates ?? 0}`;
+
+    if (samples.length) {
+      const latest = samples[samples.length - 1];
+      document.getElementById('temp-val').textContent = `${latest.temperature_c.toFixed(2)} °C`;
+      document.getElementById('volt-val').textContent = `${latest.voltage_v.toFixed(2)} V`;
+      document.getElementById('rpm-val').textContent = `${latest.rpm} RPM`;
+
+      const f = latest.status_flags || 0;
+      const flags = [];
+      if (f & 1) flags.push('<span class="badge warn">OVER_TEMP</span>');
+      if (f & 2) flags.push('<span class="badge warn">LOW_VOLT</span>');
+      document.getElementById('flags-val').innerHTML = flags.length ? flags.join(' ') : '<span class="badge online">OK</span>';
+
+      drawSparkline('chart-temp', samples.map(s => s.temperature_c), '#f97316', 1);
+      drawSparkline('chart-volt', samples.map(s => s.voltage_v), '#38bdf8', 0.2);
+      drawSparkline('chart-rpm', samples.map(s => s.rpm), '#22c55e', 50);
+
+      const rows = samples.slice(-8).reverse().map(s => `
+        <tr>
+          <td>${s.seq_id}</td>
+          <td>${s.device_id}</td>
+          <td>${s.temperature_c.toFixed(2)}</td>
+          <td>${s.voltage_v.toFixed(2)}</td>
+          <td>${s.rpm}</td>
+          <td>${s.seq_status}</td>
+          <td>${s.received_at}</td>
+        </tr>`).join('');
+      document.getElementById('log-body').innerHTML = rows;
+    }
+  } catch (e) {
+    console.error(e);
+  }
+}
+setInterval(refresh, 500);
+refresh();
+</script>
+</body>
+</html>
+"""
+
+
+class DashboardState:
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._samples: deque[dict[str, Any]] = deque(maxlen=60)
+        self._health: dict[str, Any] = {
+            "valid": 0,
+            "invalid": 0,
+            "dropped": 0,
+            "duplicates": 0,
+            "devices": {},
+        }
+
+    def add_sample(self, sample: dict[str, Any]) -> None:
+        with self._lock:
+            self._samples.append(sample)
+
+    def set_health(self, health: dict[str, Any]) -> None:
+        with self._lock:
+            self._health = health
+
+    def snapshot(self) -> dict[str, Any]:
+        with self._lock:
+            return {
+                "samples": list(self._samples),
+                "health": dict(self._health),
+            }
+
+
+def make_handler(state: DashboardState) -> type[BaseHTTPRequestHandler]:
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:  # noqa: N802
+            if self.path == "/api/state":
+                body = json.dumps(state.snapshot()).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            elif self.path == "/" or self.path == "/index.html":
+                body = HTML_PAGE.encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            else:
+                self.send_error(404)
+
+        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+            return  # Suppress per-request HTTP noise
+
+    return Handler
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Telemetry Web Dashboard")
+    parser.add_argument("--mqtt-host", default="127.0.0.1")
+    parser.add_argument("--mqtt-port", type=int, default=1883)
+    parser.add_argument("--http-host", default="0.0.0.0")
+    parser.add_argument("--http-port", type=int, default=8080)
+    args = parser.parse_args()
+
+    state = DashboardState()
+
+    def on_connect(client: mqtt.Client, userdata: Any, flags: Any, rc: Any, props: Any) -> None:
+        if rc == 0:
+            client.subscribe([(VALIDATED_TOPIC, 1), (HEALTH_TOPIC, 1)])
+            print(f"[DASH] Subscribed to {VALIDATED_TOPIC}, {HEALTH_TOPIC}", flush=True)
+
+    def on_message(client: mqtt.Client, userdata: Any, msg: mqtt.MQTTMessage) -> None:
+        try:
+            payload = json.loads(msg.payload.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            return
+        if msg.topic == VALIDATED_TOPIC:
+            state.add_sample(payload)
+        elif msg.topic == HEALTH_TOPIC:
+            state.set_health(payload)
+
+    mqtt_client = mqtt.Client(
+        callback_api_version=mqtt.CallbackAPIVersion.VERSION2,
+        client_id="telemetry_dashboard",
+    )
+    mqtt_client.on_connect = on_connect
+    mqtt_client.on_message = on_message
+    mqtt_client.connect(args.mqtt_host, args.mqtt_port, keepalive=60)
+    mqtt_client.loop_start()
+
+    server = ThreadingHTTPServer((args.http_host, args.http_port), make_handler(state))
+    print(f"[DASH] Serving live dashboard at http://127.0.0.1:{args.http_port}", flush=True)
+
+    def _shutdown(signum: int, frame: Any) -> None:
+        threading.Thread(target=server.shutdown, daemon=True).start()
+
+    signal.signal(signal.SIGINT, _shutdown)
+    signal.signal(signal.SIGTERM, _shutdown)
+
+    try:
+        server.serve_forever()
+    finally:
+        mqtt_client.loop_stop()
+        mqtt_client.disconnect()
+        server.server_close()
+
+
+if __name__ == "__main__":
+    main()
