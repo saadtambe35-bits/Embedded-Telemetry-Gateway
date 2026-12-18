@@ -90,6 +90,12 @@ python3 -m venv .venv
 make
 ```
 
+### Run the Full Live Demo
+```bash
+bash scripts/run_demo.sh
+```
+Open **http://localhost:8080** in your browser to view live telemetry, sparklines, fault badges, and gateway health counters. Press `Ctrl+C` to stop all processes cleanly.
+
 ### Run in Binary Wire Mode & Multi-Node Fleet
 ```bash
 # Node 101 in default JSON mode (~130B/frame)
