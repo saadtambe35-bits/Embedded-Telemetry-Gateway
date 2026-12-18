@@ -20,6 +20,7 @@ void sensor_sim_init(SensorSimState *state, uint16_t device_id) {
     state->voltage_v = 12.6f;
     state->rpm = 1200.0f;
     state->rpm_target = 2400.0f;
+    state->fault_inject = false;
 }
 
 TelemetryPacket sensor_sim_sample(SensorSimState *state, uint32_t dt_ms) {
@@ -39,12 +40,12 @@ TelemetryPacket sensor_sim_sample(SensorSimState *state, uint32_t dt_ms) {
         state->rpm = 0.0f;
     }
 
-    /* Temperature rises slightly with higher RPM, cools toward 30C at idle */
-    float thermal_eq = 30.0f + (state->rpm / 3200.0f) * 45.0f;
-    state->temp_c += 0.12f * (thermal_eq - state->temp_c) + unit_noise() * 0.4f;
+    /* Temperature rises slightly with higher RPM, or surges in fault_inject mode */
+    float thermal_eq = state->fault_inject ? 85.0f : (30.0f + (state->rpm / 3200.0f) * 45.0f);
+    state->temp_c += (state->fault_inject ? 0.35f : 0.12f) * (thermal_eq - state->temp_c) + unit_noise() * 0.4f;
 
-    /* Bus voltage sags slightly under higher RPM load */
-    float nominal_v = 12.7f - (state->rpm / 3200.0f) * 0.9f;
+    /* Bus voltage sags slightly under higher RPM load, or drops below 11.8V in fault_inject mode */
+    float nominal_v = state->fault_inject ? 11.1f : (12.7f - (state->rpm / 3200.0f) * 0.9f);
     state->voltage_v = nominal_v + unit_noise() * 0.08f;
 
     uint8_t flags = STATUS_OK;

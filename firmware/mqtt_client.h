@@ -12,6 +12,8 @@ typedef struct {
     atomic_bool       connected;
     atomic_uint       cmd_interval_ms; /* 0 = no change requested */
     atomic_bool       cmd_paused;
+    atomic_int        cmd_drop_every;  /* -1 = no change, >=0 = new drop_every */
+    atomic_bool       cmd_fault_inject;
     char              host[64];
     int               port;
     char              topic[128];
@@ -30,6 +32,8 @@ bool mqtt_client_init(MqttClient *client,
 bool mqtt_client_is_connected(const MqttClient *client);
 uint32_t mqtt_client_take_interval_ms(MqttClient *client);
 bool mqtt_client_is_paused(const MqttClient *client);
+int mqtt_client_take_drop_every(MqttClient *client);
+bool mqtt_client_is_fault_injected(const MqttClient *client);
 
 bool mqtt_client_publish(MqttClient *client,
                          const char *payload,

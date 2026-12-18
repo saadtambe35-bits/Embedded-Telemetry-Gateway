@@ -83,6 +83,27 @@ static void on_message_cb(struct mosquitto *mosq,
         printf("[CMD] Node resumed by remote command\n");
         fflush(stdout);
     }
+
+    const char *p_drop = strstr(buf, "\"drop_every\"");
+    if (p_drop) {
+        const char *colon = strchr(p_drop, ':');
+        if (colon) {
+            int val = atoi(colon + 1);
+            if (val >= 0 && val <= 100) {
+                atomic_store(&client->cmd_drop_every, val);
+            }
+        }
+    }
+
+    if (strstr(buf, "\"fault\":true") || strstr(buf, "\"fault\": true")) {
+        atomic_store(&client->cmd_fault_inject, true);
+        printf("[CMD] Thermal/Voltage fault injection ENABLED\n");
+        fflush(stdout);
+    } else if (strstr(buf, "\"fault\":false") || strstr(buf, "\"fault\": false")) {
+        atomic_store(&client->cmd_fault_inject, false);
+        printf("[CMD] Thermal/Voltage fault injection DISABLED\n");
+        fflush(stdout);
+    }
 }
 
 bool mqtt_client_init(MqttClient *client,
@@ -100,6 +121,8 @@ bool mqtt_client_init(MqttClient *client,
     atomic_init(&client->connected, false);
     atomic_init(&client->cmd_interval_ms, 0u);
     atomic_init(&client->cmd_paused, false);
+    atomic_init(&client->cmd_drop_every, -1);
+    atomic_init(&client->cmd_fault_inject, false);
 
     snprintf(client->host, sizeof(client->host), "%s", host);
     client->port = port;
@@ -174,6 +197,20 @@ bool mqtt_client_is_paused(const MqttClient *client) {
         return false;
     }
     return atomic_load(&client->cmd_paused);
+}
+
+int mqtt_client_take_drop_every(MqttClient *client) {
+    if (!client) {
+        return -1;
+    }
+    return atomic_exchange(&client->cmd_drop_every, -1);
+}
+
+bool mqtt_client_is_fault_injected(const MqttClient *client) {
+    if (!client) {
+        return false;
+    }
+    return atomic_load(&client->cmd_fault_inject);
 }
 
 bool mqtt_client_publish(MqttClient *client,

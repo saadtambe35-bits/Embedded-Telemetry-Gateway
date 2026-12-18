@@ -16,6 +16,7 @@ import paho.mqtt.client as mqtt
 VALIDATED_TOPIC = "gateway/telemetry/validated"
 HEALTH_TOPIC = "gateway/health"
 CMD_TOPIC = "devices/node_101/cmd"
+RAW_INJECT_TOPIC = "devices/node_101/telemetry"
 
 HTML_PAGE = """<!DOCTYPE html>
 <html lang="en">
@@ -72,6 +73,7 @@ HTML_PAGE = """<!DOCTYPE html>
     </div>
     <div class="card">
       <div class="label">Gateway Health</div>
+      <div style="margin-top:6px;" id="health-badge"><span class="badge online">HEALTHY</span></div>
       <div style="margin-top:8px;font-size:0.9rem;" id="health-val">valid: 0 | invalid: 0 | dropped: 0 | dupes: 0</div>
     </div>
     <div class="card">
@@ -91,6 +93,17 @@ HTML_PAGE = """<!DOCTYPE html>
         <button class="btn" onclick="sendCmd({interval_ms:100})">10 Hz</button>
         <button class="btn" onclick="sendCmd({pause:true})">Pause</button>
         <button class="btn" onclick="sendCmd({pause:false})">Resume</button>
+      </div>
+    </div>
+    <div class="card">
+      <div class="label">Fault &amp; Scenario Simulator</div>
+      <div style="margin-top:6px;">
+        <button class="btn" onclick="runScenario('normal')">Normal</button>
+        <button class="btn" onclick="runScenario('drop_on')">Packet Drop (1/3)</button>
+        <button class="btn" onclick="runScenario('bad_crc')">Bad CRC</button>
+        <button class="btn" onclick="runScenario('bad_bounds')">Bad Temp (999C)</button>
+        <button class="btn" onclick="runScenario('duplicate')">Duplicate Seq</button>
+        <button class="btn" onclick="runScenario('fault_on')">Overheat/LowV Fault</button>
       </div>
     </div>
   </div>
@@ -153,8 +166,19 @@ async function refresh() {
       }).join(' ');
     }
 
+    const inv = health.invalid ?? 0;
+    const drp = health.dropped ?? 0;
+    const dup = health.duplicates ?? 0;
+    const hb = document.getElementById('health-badge');
+    if (inv > 0) {
+      hb.innerHTML = '<span class="badge offline">ALERT (INVALID DATA)</span>';
+    } else if (drp > 0 || dup > 0) {
+      hb.innerHTML = '<span class="badge warn">DEGRADED (LOSS/DUPES)</span>';
+    } else {
+      hb.innerHTML = '<span class="badge online">HEALTHY</span>';
+    }
     document.getElementById('health-val').textContent =
-      `valid: ${health.valid ?? 0} | invalid: ${health.invalid ?? 0} | dropped: ${health.dropped ?? 0} | dupes: ${health.duplicates ?? 0}`;
+      `valid: ${health.valid ?? 0} | invalid: ${inv} | dropped: ${drp} | dupes: ${dup}`;
 
     if (samples.length) {
       const latest = samples[samples.length - 1];
@@ -207,6 +231,13 @@ async function sendCmd(cmd) {
     method: 'POST',
     headers: {'Content-Type': 'application/json'},
     body: JSON.stringify(cmd)
+  });
+}
+async function runScenario(name) {
+  await fetch('/api/scenario', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({scenario: name})
   });
 }
 setInterval(refresh, 500);
@@ -271,6 +302,38 @@ def make_handler(state: DashboardState, mqtt_client: mqtt.Client) -> type[BaseHT
                 raw = self.rfile.read(length) if length > 0 else b"{}"
                 mqtt_client.publish(CMD_TOPIC, raw, qos=1)
                 resp = b'{"status":"sent"}'
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(resp)))
+                self.end_headers()
+                self.wfile.write(resp)
+            elif self.path == "/api/scenario":
+                length = int(self.headers.get("Content-Length", "0"))
+                raw = self.rfile.read(length) if length > 0 else b"{}"
+                try:
+                    req = json.loads(raw.decode("utf-8"))
+                except (UnicodeDecodeError, json.JSONDecodeError):
+                    req = {}
+                sc = req.get("scenario", "")
+                if sc == "normal":
+                    mqtt_client.publish(CMD_TOPIC, json.dumps({"drop_every": 0, "fault": False, "pause": False}), qos=1)
+                elif sc == "drop_on":
+                    mqtt_client.publish(CMD_TOPIC, json.dumps({"drop_every": 3}), qos=1)
+                elif sc == "fault_on":
+                    mqtt_client.publish(CMD_TOPIC, json.dumps({"fault": True}), qos=1)
+                elif sc == "bad_crc":
+                    bad = {"device_id": 101, "seq_id": 99999, "uptime_ms": 100, "temperature_c": 42.0, "voltage_v": 12.1, "rpm": 1500, "status_flags": 0, "crc16": 12345}
+                    mqtt_client.publish(RAW_INJECT_TOPIC, json.dumps(bad), qos=1)
+                elif sc == "bad_bounds":
+                    bad = {"device_id": 101, "seq_id": 99999, "uptime_ms": 100, "temperature_c": 999.0, "voltage_v": 12.1, "rpm": 1500, "status_flags": 0, "crc16": 0}
+                    mqtt_client.publish(RAW_INJECT_TOPIC, json.dumps(bad), qos=1)
+                elif sc == "duplicate":
+                    snap = state.snapshot()["samples"]
+                    if snap:
+                        last = snap[-1]
+                        dup = {k: last[k] for k in ("device_id", "seq_id", "uptime_ms", "temperature_c", "voltage_v", "rpm", "status_flags", "crc16") if k in last}
+                        mqtt_client.publish(RAW_INJECT_TOPIC, json.dumps(dup), qos=1)
+                resp = b'{"status":"ok"}'
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(resp)))

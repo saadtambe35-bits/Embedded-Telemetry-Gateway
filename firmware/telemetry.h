@@ -50,6 +50,7 @@ typedef struct {
     float    voltage_v;
     float    rpm;
     float    rpm_target;
+    bool     fault_inject;
 } SensorSimState;
 
 /* Ring buffer API */

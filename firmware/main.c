@@ -119,6 +119,14 @@ int main(int argc, char *argv[]) {
                 platform_sleep_ms(100);
                 continue;
             }
+            int new_drop = mqtt_client_take_drop_every(&mqtt);
+            if (new_drop >= 0) {
+                drop_every = (uint32_t)new_drop;
+                printf("[CMD] Packet drop simulation set to drop_every=%u\n",
+                       (unsigned)drop_every);
+                fflush(stdout);
+            }
+            sim.fault_inject = mqtt_client_is_fault_injected(&mqtt);
         }
 
         TelemetryPacket pkt = sensor_sim_sample(&sim, sample_interval_ms);
